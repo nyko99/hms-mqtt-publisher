@@ -57,6 +57,16 @@ impl<MQTT: MqttWrapper> MetricCollector for SimpleMqtt<MQTT> {
         power_limit_commands(self.client.receive(), &self.command_topic())
     }
 
+    fn publish_inverter_online(&mut self, _hms_state: &HMSStateResponse, online: bool) {
+        let topic = format!("{}/inverter_online", self.topic_prefix);
+        if let Err(e) = self
+            .client
+            .publish(topic, QoS::AtMostOnce, true, online.to_string())
+        {
+            warn!("mqtt error: {e:?}")
+        }
+    }
+
     fn publish_warnings(&mut self, _hms_state: &HMSStateResponse, warnings: &[Warning]) {
         let prefix = &self.topic_prefix;
         for (topic, payload) in [
@@ -353,6 +363,27 @@ mod tests {
         assert_eq!(value("hms800wt2/pv_grid_freq").as_deref(), Some("50.01"));
         assert_eq!(value("hms800wt2/pv_port4_power").as_deref(), Some("0"));
         assert!(value("hms800wt2/pv_grid_voltage").is_none());
+    }
+
+    #[test]
+    fn inverter_online_is_published_as_true_or_false() {
+        let mut sm = SimpleMqtt::<RecordingMqtt>::new(&test_config());
+        let r = response("414312345678", 1, 2);
+        sm.publish_inverter_online(&r, true);
+        sm.publish_inverter_online(&r, false);
+        let states: Vec<(String, String)> = sm
+            .client
+            .published
+            .iter()
+            .map(|(t, p)| (t.clone(), String::from_utf8(p.clone()).unwrap()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("hms800wt2/inverter_online".to_string(), "true".to_string()),
+                ("hms800wt2/inverter_online".to_string(), "false".to_string())
+            ]
+        );
     }
 
     #[test]

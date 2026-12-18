@@ -264,6 +264,41 @@ impl SensorConfig {
     }
 }
 
+/// Home Assistant MQTT binary sensor showing whether the inverter delivers fresh readings
+///
+/// https://www.home-assistant.io/integrations/binary_sensor.mqtt/
+#[derive(Serialize)]
+pub struct BinarySensorConfig {
+    pub unique_id: String,
+    name: String,
+    state_topic: String, // "ON" / "OFF", the defaults of payload_on / payload_off
+    device: DeviceConfig,
+    device_class: String,
+    entity_category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    availability_topic: Option<String>,
+}
+
+impl BinarySensorConfig {
+    pub fn inverter_online(state_topic: &str, device_config: &DeviceConfig) -> Self {
+        BinarySensorConfig {
+            unique_id: format!("{}_inverter_online", device_config.identifiers[0]),
+            name: "Inverter Online".to_string(),
+            state_topic: state_topic.to_string(),
+            device: device_config.clone(),
+            device_class: "connectivity".to_string(),
+            entity_category: "diagnostic".to_string(),
+            availability_topic: None,
+        }
+    }
+
+    /// Shows the sensor as unavailable while `topic` reads "offline"
+    pub fn with_availability(mut self, topic: &str) -> Self {
+        self.availability_topic = Some(topic.to_string());
+        self
+    }
+}
+
 /// Home Assistant MQTT number entity, used for settings that can be changed
 ///
 /// https://www.home-assistant.io/integrations/number.mqtt/

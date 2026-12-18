@@ -6,7 +6,7 @@ use crate::{
 };
 
 use crate::command::{power_limit_commands, Command, POWER_LIMIT_RANGE};
-use crate::home_assistant_config::{NumberConfig, SensorConfig};
+use crate::home_assistant_config::{BinarySensorConfig, NumberConfig, SensorConfig};
 use crate::metric_collector::{warnings_json, MetricCollector};
 use log::{debug, error};
 use serde_json::json;
@@ -94,6 +94,32 @@ impl<MQTT: MqttWrapper> MetricCollector for HomeAssistant<MQTT> {
             &topic,
             json!({ "warnings_count": warnings.len(), "warnings": warnings_json(warnings) }),
         );
+    }
+
+    fn publish_inverter_online(&mut self, hms_state: &HMSStateResponse, online: bool) {
+        let id = self.id(hms_state);
+        let state_topic = format!("solar/hms_{id}/inverter_online");
+        let device_config = DeviceConfig::new(
+            hms_state.get_name(&id),
+            hms_state.get_model(),
+            Vec::from([format!("hms_{id}")]),
+        );
+        let sensor = BinarySensorConfig::inverter_online(&state_topic, &device_config)
+            .with_availability(&self.availability_topic);
+        let config_topic = format!(
+            "homeassistant/binary_sensor/hms_{id}/{}/config",
+            sensor.unique_id
+        );
+        self.publish_json(&config_topic, serde_json::to_value(sensor).unwrap());
+        let payload = if online { "ON" } else { "OFF" };
+        if let Err(e) = self.client.publish(
+            state_topic,
+            crate::mqtt_wrapper::QoS::AtMostOnce,
+            true,
+            payload,
+        ) {
+            error!("Failed to publish message: {e:?}");
+        }
     }
 
     fn commands(&mut self) -> Vec<Command> {
@@ -777,6 +803,34 @@ mod tests {
         r.port_state[0].pv_energy_total = 922_613;
         r.port_state[1].pv_energy_total = 995_242;
         assert_eq!(r.to_json_payload()["pv_energy_total"], 1_917_855);
+    }
+
+    #[test]
+    fn inverter_online_is_a_connectivity_binary_sensor() {
+        let mut config = test_config();
+        config.device_id = Some("roof".to_string());
+        let mut ha = HomeAssistant::<RecordingMqtt>::new(&config);
+        let r = response("414312345678", 1, 2);
+        ha.publish_inverter_online(&r, true);
+        ha.publish_inverter_online(&r, false);
+        let published = &ha.client.published;
+        let (topic, payload) = &published[0];
+        assert_eq!(
+            topic,
+            "homeassistant/binary_sensor/hms_roof/hms_roof_inverter_online/config"
+        );
+        let config: serde_json::Value = serde_json::from_slice(payload).unwrap();
+        assert_eq!(config["state_topic"], "solar/hms_roof/inverter_online");
+        assert_eq!(config["device_class"], "connectivity");
+        assert_eq!(config["entity_category"], "diagnostic");
+        assert_eq!(config["availability_topic"], "solar/hms_roof/availability");
+        assert_eq!(config["device"]["identifiers"][0], "hms_roof");
+        let states: Vec<&[u8]> = published
+            .iter()
+            .filter(|(t, _)| t == "solar/hms_roof/inverter_online")
+            .map(|(_, p)| p.as_slice())
+            .collect();
+        assert_eq!(states, [b"ON".as_slice(), b"OFF".as_slice()]);
     }
 
     #[test]

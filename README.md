@@ -15,6 +15,8 @@ Readings the DTU marks as stale are skipped, see [Known limitations](#known-limi
 
 When there has been no fresh reading for 5 minutes (`offline_timeout`), e.g. at night when the inverter is off, the last reading is published once more with power, current and PV voltage set to 0, so that these values don't keep their last value until the next morning. Energy totals, daily yields and the grid values are kept.
 
+Whether the inverter delivers fresh readings is published, too: `ON` / `OFF` to `solar/hms_<device id>/inverter_online` as the "Inverter Online" connectivity sensor in Home Assistant, and `true` / `false` to `hms800wt2/inverter_online` (or `<device id>/inverter_online`) by the simple MQTT output. It turns off together with the values above and is not published with `offline_timeout = 0`. Unlike the [availability](#availability) of the publisher, it tells whether the inverter itself is reachable.
+
 ## Availability
 
 Each output publishes `online` to a retained availability topic whenever it (re)connects to the broker, and registers `offline` as its MQTT last will, which the broker publishes once the connection is lost. Home Assistant shows the entities as unavailable then.

@@ -116,9 +116,10 @@ impl<'a> Poller<'a> {
             self.since_reading.as_secs()
         );
         let state = offline_state(last);
-        self.outputs
-            .iter_mut()
-            .for_each(|output| output.publish(&state));
+        self.outputs.iter_mut().for_each(|output| {
+            output.publish(&state);
+            output.publish_inverter_online(&state, false);
+        });
         self.offline_published = true;
     }
 
@@ -151,9 +152,13 @@ impl<'a> Poller<'a> {
             );
         }
         if let Some(r) = reading {
-            self.outputs
-                .iter_mut()
-                .for_each(|output| output.publish(&r));
+            let report_online = self.offline_after.is_some();
+            self.outputs.iter_mut().for_each(|output| {
+                output.publish(&r);
+                if report_online {
+                    output.publish_inverter_online(&r, true);
+                }
+            });
 
             // warnings rarely change; every request counts towards the DTU's rate limit
             if self.readings.is_multiple_of(WARNINGS_EVERY_NTH_READING) {
@@ -196,6 +201,7 @@ mod tests {
     struct Log {
         published: Vec<i32>,
         warnings: Vec<usize>,
+        online: Vec<bool>,
     }
 
     struct TestOutput {
@@ -213,6 +219,10 @@ mod tests {
 
         fn publish_warnings(&mut self, _hms_state: &HMSStateResponse, warnings: &[Warning]) {
             self.log.borrow_mut().warnings.push(warnings.len());
+        }
+
+        fn publish_inverter_online(&mut self, _hms_state: &HMSStateResponse, online: bool) {
+            self.log.borrow_mut().online.push(online);
         }
 
         fn commands(&mut self) -> Vec<Command> {
@@ -398,6 +408,7 @@ mod tests {
         poller.cycle(); // stale, already published as idle
         poller.cycle(); // fresh again
         assert_eq!(log.borrow().published, [1, 0, 2]);
+        assert_eq!(log.borrow().online, [true, false, true]);
         dtu.join().unwrap();
     }
 
@@ -423,6 +434,8 @@ mod tests {
             poller.cycle();
         }
         assert_eq!(log.borrow().published, [1, 2]);
+        // without the offline detection the status would stay online forever
+        assert!(log.borrow().online.is_empty());
         dtu.join().unwrap();
     }
 
@@ -507,6 +520,7 @@ mod tests {
         let mut output = PublishOnly;
         output.publish(&HMSStateResponse::new());
         output.publish_warnings(&HMSStateResponse::new(), &[Warning::new()]);
+        output.publish_inverter_online(&HMSStateResponse::new(), false);
         assert!(output.commands().is_empty());
     }
 }

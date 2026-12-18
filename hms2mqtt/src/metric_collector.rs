@@ -23,6 +23,10 @@ pub trait MetricCollector {
     /// Publishes the warnings the DTU reported; fetched less often than the real-time data.
     fn publish_warnings(&mut self, _hms_state: &HMSStateResponse, _warnings: &[Warning]) {}
 
+    /// Whether the inverter delivers fresh readings: `true` with every reading, `false` once it
+    /// counts as offline. Not called when the offline detection is disabled.
+    fn publish_inverter_online(&mut self, _hms_state: &HMSStateResponse, _online: bool) {}
+
     /// Commands received since the last call
     fn commands(&mut self) -> Vec<Command> {
         Vec::new()
