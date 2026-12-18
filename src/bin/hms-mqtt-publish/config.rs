@@ -635,7 +635,10 @@ mod tests {
     #[test]
     fn offline_timeout_from_toml_and_environment() {
         let base = [("INVERTER_HOST", "hms"), ("MQTT_BROKER_HOST", "broker")];
-        assert_eq!(Config::load(None, env(&base)).unwrap().offline_timeout, None);
+        assert_eq!(
+            Config::load(None, env(&base)).unwrap().offline_timeout,
+            None
+        );
 
         let toml = "inverter_host = \"hms\"\noffline_timeout = 600\n[simple_mqtt]\nhost = \"b\"\n";
         let config = Config::load(Some(toml), env(&[])).unwrap();

@@ -464,7 +464,11 @@ mod tests {
         inverter.temperature = 215;
         let mut three_phase = ThreePhaseInverterState::new();
         (three_phase.power, three_phase.reactive_power) = (900, 20);
-        (three_phase.current_a, three_phase.current_b, three_phase.current_c) = (100, 110, 120);
+        (
+            three_phase.current_a,
+            three_phase.current_b,
+            three_phase.current_c,
+        ) = (100, 110, 120);
         three_phase.voltage_a = 2300;
         last.three_phase_inverter_state.push(three_phase);
 
