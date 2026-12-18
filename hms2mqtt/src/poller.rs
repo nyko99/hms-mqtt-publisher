@@ -1,8 +1,38 @@
 use crate::command::Command;
 use crate::inverter::Inverter;
 use crate::metric_collector::MetricCollector;
+use crate::protos::hoymiles::RealData::HMSStateResponse;
 use log::{error, info};
 use std::time::Duration;
+
+/// Time without a fresh reading after which the inverter counts as offline, e.g. at night
+pub const OFFLINE_AFTER_DEFAULT: Duration = Duration::from_secs(300);
+
+/// The last reading with the momentary values (power, current, PV voltage) set to 0, published
+/// once the inverter is offline so they don't keep their last value. Energy counters, daily
+/// yields and the values of the grid side are kept.
+pub fn offline_state(last: &HMSStateResponse) -> HMSStateResponse {
+    let mut state = last.clone();
+    state.pv_current_power = 0;
+    for port in state.port_state.iter_mut() {
+        port.pv_vol = 0;
+        port.pv_cur = 0;
+        port.pv_power = 0;
+    }
+    for inverter in state.inverter_state.iter_mut() {
+        inverter.pv_current_power = 0;
+        inverter.ac_current = 0;
+        inverter.reactive_power = 0;
+    }
+    for inverter in state.three_phase_inverter_state.iter_mut() {
+        inverter.power = 0;
+        inverter.reactive_power = 0;
+        inverter.current_a = 0;
+        inverter.current_b = 0;
+        inverter.current_c = 0;
+    }
+    state
+}
 
 /// Pause after a stale reading, doubled for each further stale one up to STALE_BACKOFF_MAX.
 /// Polling again within ~30 s restarts the DTU's lockout; about a minute without requests
@@ -29,6 +59,14 @@ pub struct Poller<'a> {
     interval: Duration,
     readings: u64,
     consecutive_stale: u32,
+    /// `None` keeps the last values when the inverter goes offline
+    offline_after: Option<Duration>,
+    /// last fresh reading, the base of the offline state
+    last_reading: Option<HMSStateResponse>,
+    /// sum of the delays since the last fresh reading
+    since_reading: Duration,
+    /// the offline state has been published since the last fresh reading
+    offline_published: bool,
 }
 
 impl<'a> Poller<'a> {
@@ -43,11 +81,48 @@ impl<'a> Poller<'a> {
             interval,
             readings: 0,
             consecutive_stale: 0,
+            offline_after: Some(OFFLINE_AFTER_DEFAULT),
+            last_reading: None,
+            since_reading: Duration::ZERO,
+            offline_published: false,
         }
+    }
+
+    /// Sets the time without a fresh reading after which the momentary values are published as
+    /// 0, see [`offline_state`]; `None` keeps the last values.
+    pub fn with_offline_after(mut self, offline_after: Option<Duration>) -> Self {
+        self.offline_after = offline_after;
+        self
     }
 
     /// Runs one cycle and returns the time to wait before the next one.
     pub fn cycle(&mut self) -> Duration {
+        let delay = self.poll();
+        self.since_reading = self.since_reading.saturating_add(delay);
+        delay
+    }
+
+    /// Publishes the offline state once the inverter has been without fresh readings for long
+    /// enough, e.g. at night when the inverter (and the DTU) are off.
+    fn publish_offline_state_if_due(&mut self) {
+        let (Some(offline_after), Some(last)) = (self.offline_after, &self.last_reading) else {
+            return;
+        };
+        if self.offline_published || self.since_reading < offline_after {
+            return;
+        }
+        info!(
+            "no fresh reading for {}s, publishing the inverter as idle",
+            self.since_reading.as_secs()
+        );
+        let state = offline_state(last);
+        self.outputs
+            .iter_mut()
+            .for_each(|output| output.publish(&state));
+        self.offline_published = true;
+    }
+
+    fn poll(&mut self) -> Duration {
         // a command takes the place of this cycle's reading, so that the DTU doesn't get more
         // requests than its rate limit allows
         let commands: Vec<Command> = self
@@ -91,6 +166,11 @@ impl<'a> Poller<'a> {
                 delay += Duration::from_secs(1);
             }
             self.readings += 1;
+            self.last_reading = Some(r);
+            self.since_reading = Duration::ZERO;
+            self.offline_published = false;
+        } else {
+            self.publish_offline_state_if_due();
         }
         delay
     }
@@ -102,7 +182,7 @@ mod tests {
     use crate::inverter::FRAME_HEADER_LENGTH;
     use crate::protos::hoymiles::{
         CommandPB::{CommandReqDTO, CommandResDTO},
-        RealData::{HMSStateResponse, InverterState, Warning, WarningsResponse},
+        RealData::{InverterState, PortState, ThreePhaseInverterState, Warning, WarningsResponse},
     };
     use crate::test_support::{fake_dtu, frame_reply, reply_to, request_command, Reply};
     use protobuf::Message;
@@ -296,6 +376,113 @@ mod tests {
         poller.cycle();
         assert_eq!(log.borrow().published, [9]);
         dtu.join().unwrap();
+    }
+
+    #[test]
+    fn offline_inverter_is_published_as_idle_once() {
+        let (port, dtu) = fake_dtu(vec![
+            fresh(1),
+            warnings(0),
+            stale(),
+            stale(),
+            stale(),
+            fresh(2),
+        ]);
+        let (poller, log) = poller(port, vec![]);
+        let mut poller = poller.with_offline_after(Some(Duration::from_secs(60)));
+        poller.cycle(); // fresh, 31.5 s until the next cycle
+        poller.cycle(); // stale after 31.5 s: not yet offline
+        assert_eq!(log.borrow().published, [1]);
+        poller.cycle(); // stale after 91.5 s: offline
+        assert_eq!(log.borrow().published, [1, 0]);
+        poller.cycle(); // stale, already published as idle
+        poller.cycle(); // fresh again
+        assert_eq!(log.borrow().published, [1, 0, 2]);
+        dtu.join().unwrap();
+    }
+
+    #[test]
+    fn unreachable_inverter_is_published_as_idle() {
+        let (port, dtu) = fake_dtu(vec![fresh(1), warnings(0)]);
+        let (poller, log) = poller(port, vec![]);
+        let mut poller = poller.with_offline_after(Some(Duration::from_secs(60)));
+        poller.cycle();
+        dtu.join().unwrap();
+        // the fake DTU has stopped listening
+        poller.cycle();
+        poller.cycle();
+        assert_eq!(log.borrow().published, [1, 0]);
+    }
+
+    #[test]
+    fn offline_state_can_be_disabled() {
+        let (port, dtu) = fake_dtu(vec![fresh(1), warnings(0), stale(), stale(), fresh(2)]);
+        let (poller, log) = poller(port, vec![]);
+        let mut poller = poller.with_offline_after(None);
+        for _ in 0..4 {
+            poller.cycle();
+        }
+        assert_eq!(log.borrow().published, [1, 2]);
+        dtu.join().unwrap();
+    }
+
+    #[test]
+    fn nothing_is_published_as_idle_before_the_first_reading() {
+        let (port, dtu) = fake_dtu(vec![stale(), stale()]);
+        let (poller, log) = poller(port, vec![]);
+        let mut poller = poller.with_offline_after(Some(Duration::ZERO));
+        poller.cycle();
+        poller.cycle();
+        assert!(log.borrow().published.is_empty());
+        dtu.join().unwrap();
+    }
+
+    #[test]
+    fn offline_state_zeroes_momentary_values_only() {
+        let mut last = reading(5500, 1);
+        last.pv_daily_yield = 1200;
+        let mut pv = PortState::new();
+        (pv.pv_vol, pv.pv_cur, pv.pv_power) = (350, 820, 2870);
+        (pv.pv_energy_total, pv.pv_daily_yield) = (1_427_310, 600);
+        last.port_state.push(pv);
+        let inverter = &mut last.inverter_state[0];
+        (inverter.pv_current_power, inverter.ac_current) = (5500, 240);
+        (inverter.reactive_power, inverter.grid_voltage) = (12, 2310);
+        inverter.temperature = 215;
+        let mut three_phase = ThreePhaseInverterState::new();
+        (three_phase.power, three_phase.reactive_power) = (900, 20);
+        (three_phase.current_a, three_phase.current_b, three_phase.current_c) = (100, 110, 120);
+        three_phase.voltage_a = 2300;
+        last.three_phase_inverter_state.push(three_phase);
+
+        let state = offline_state(&last);
+        assert_eq!(state.pv_current_power, 0);
+        assert_eq!(state.pv_daily_yield, 1200);
+        let pv = &state.port_state[0];
+        assert_eq!((pv.pv_vol, pv.pv_cur, pv.pv_power), (0, 0, 0));
+        assert_eq!((pv.pv_energy_total, pv.pv_daily_yield), (1_427_310, 600));
+        let inverter = &state.inverter_state[0];
+        assert_eq!(
+            (
+                inverter.pv_current_power,
+                inverter.ac_current,
+                inverter.reactive_power
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!((inverter.grid_voltage, inverter.temperature), (2310, 215));
+        let three_phase = &state.three_phase_inverter_state[0];
+        assert_eq!(
+            (
+                three_phase.power,
+                three_phase.reactive_power,
+                three_phase.current_a,
+                three_phase.current_b,
+                three_phase.current_c
+            ),
+            (0, 0, 0, 0, 0)
+        );
+        assert_eq!(three_phase.voltage_a, 2300);
     }
 
     #[test]

@@ -13,6 +13,8 @@ It supports two output channels: a simple MQTT publisher without a particular sc
 
 Readings the DTU marks as stale are skipped, see [Known limitations](#known-limitations).
 
+When there has been no fresh reading for 5 minutes (`offline_timeout`), e.g. at night when the inverter is off, the last reading is published once more with power, current and PV voltage set to 0, so that these values don't keep their last value until the next morning. Energy totals, daily yields and the grid values are kept.
+
 ## Availability
 
 Each output publishes `online` to a retained availability topic whenever it (re)connects to the broker, and registers `offline` as its MQTT last will, which the broker publishes once the connection is lost. Home Assistant shows the entities as unavailable then.
@@ -79,6 +81,7 @@ Settings are read from `config.toml` in the current directory (or next to the ex
 | `DEVICE_ID`        | `device_id`                           | optional, see [Multiple inverters](#multiple-inverters) |
 | `PERFORMANCE_MODE` | `performance_mode`                    | optional, `true` asks the DTU for its fast real-time data mode (action 33) once at startup. It shortens the update interval only briefly |
 | `STARTUP_POWER_LIMIT` | `startup_power_limit`              | optional, power limit in percent (2 to 100) set once at startup |
+| `OFFLINE_TIMEOUT`  | `offline_timeout`                     | optional, seconds without a fresh reading after which power, current and PV voltage are published as 0, default 300; `0` keeps the last values |
 
 Environment variables take precedence over `config.toml`. The `MQTT_*` variables apply to the MQTT outputs configured in `config.toml` (`[home_assistant]`, `[simple_mqtt]`); without any, they enable both. Empty variables count as not set.
 

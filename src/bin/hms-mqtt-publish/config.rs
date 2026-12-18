@@ -18,6 +18,7 @@ use serde_derive::Deserialize;
 /// | `DEVICE_ID`        | `device_id`                                      |
 /// | `PERFORMANCE_MODE` | `performance_mode` (`true` or `false`)           |
 /// | `STARTUP_POWER_LIMIT` | `startup_power_limit` (percent, 2 to 100)     |
+/// | `OFFLINE_TIMEOUT`  | `offline_timeout` (seconds, 0 disables)          |
 ///
 /// The `MQTT_*` variables apply to every MQTT output in `config.toml`. Without any MQTT output
 /// in the file, they configure both the Home Assistant and the simple MQTT output. Empty
@@ -38,6 +39,9 @@ pub struct Config {
     pub performance_mode: Option<bool>,
     /// Power limit in percent set once at startup
     pub startup_power_limit: Option<u32>,
+    /// Seconds without a fresh reading after which power, current and PV voltage are published
+    /// as 0; 0 keeps the last values
+    pub offline_timeout: Option<u64>,
     pub home_assistant: Option<MqttConfig>,
     pub simple_mqtt: Option<MqttConfig>,
 }
@@ -84,6 +88,12 @@ impl Config {
             info!("STARTUP_POWER_LIMIT overrides startup_power_limit");
             config.startup_power_limit = Some(limit.trim().parse().map_err(|_| {
                 format!("STARTUP_POWER_LIMIT must be a number of percent, got '{limit}'")
+            })?);
+        }
+        if let Some(timeout) = var("OFFLINE_TIMEOUT") {
+            info!("OFFLINE_TIMEOUT overrides offline_timeout");
+            config.offline_timeout = Some(timeout.trim().parse().map_err(|_| {
+                format!("OFFLINE_TIMEOUT must be a number of seconds, got '{timeout}'")
             })?);
         }
         if let Some(device_id) = var("DEVICE_ID") {
@@ -620,6 +630,24 @@ mod tests {
             let err = Config::load(None, env(&vars)).unwrap_err();
             assert!(err.to_lowercase().contains(&name.to_lowercase()), "{err}");
         }
+    }
+
+    #[test]
+    fn offline_timeout_from_toml_and_environment() {
+        let base = [("INVERTER_HOST", "hms"), ("MQTT_BROKER_HOST", "broker")];
+        assert_eq!(Config::load(None, env(&base)).unwrap().offline_timeout, None);
+
+        let toml = "inverter_host = \"hms\"\noffline_timeout = 600\n[simple_mqtt]\nhost = \"b\"\n";
+        let config = Config::load(Some(toml), env(&[])).unwrap();
+        assert_eq!(config.offline_timeout, Some(600));
+
+        let config = Config::load(Some(toml), env(&[("OFFLINE_TIMEOUT", "0")])).unwrap();
+        assert_eq!(config.offline_timeout, Some(0));
+
+        let mut vars = base.to_vec();
+        vars.push(("OFFLINE_TIMEOUT", "5m"));
+        let err = Config::load(None, env(&vars)).unwrap_err();
+        assert!(err.contains("OFFLINE_TIMEOUT"), "{err}");
     }
 
     #[test]

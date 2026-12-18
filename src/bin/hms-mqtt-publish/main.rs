@@ -8,7 +8,7 @@ use config::Config;
 use hms2mqtt::home_assistant::HomeAssistant;
 use hms2mqtt::inverter::Inverter;
 use hms2mqtt::metric_collector::MetricCollector;
-use hms2mqtt::poller::Poller;
+use hms2mqtt::poller::{Poller, OFFLINE_AFTER_DEFAULT};
 use hms2mqtt::simple_mqtt::SimpleMqtt;
 use rumqttc_wrapper::RumqttcWrapper;
 use std::fs;
@@ -25,6 +25,15 @@ fn update_interval(configured: Option<u64>) -> u64 {
     configured
         .filter(|&value| value > REQUEST_DELAY_DEFAULT)
         .unwrap_or(REQUEST_DELAY_DEFAULT)
+}
+
+/// Time without a fresh reading until the inverter is published as idle; `Some(0)` disables it
+fn offline_after(configured_secs: Option<u64>) -> Option<Duration> {
+    match configured_secs {
+        None => Some(OFFLINE_AFTER_DEFAULT),
+        Some(0) => None,
+        Some(secs) => Some(Duration::from_secs(secs)),
+    }
 }
 
 /// config.toml from the first of `dirs` that has one
@@ -120,7 +129,16 @@ fn main() {
         output_channels.push(Box::new(SimpleMqtt::<RumqttcWrapper>::new(&config)));
     }
 
-    let mut poller = Poller::new(inverter, output_channels, Duration::from_millis(interval));
+    let offline_after = offline_after(config.offline_timeout);
+    match offline_after {
+        Some(after) => info!(
+            "power and current are published as 0 after {}s without a fresh reading",
+            after.as_secs()
+        ),
+        None => info!("the last values are kept while the inverter is offline"),
+    }
+    let mut poller = Poller::new(inverter, output_channels, Duration::from_millis(interval))
+        .with_offline_after(offline_after);
     loop {
         // TODO: the sleep has to move into the Inverter struct in an async implementation
         thread::sleep(poller.cycle());
@@ -141,6 +159,13 @@ mod tests {
             REQUEST_DELAY_DEFAULT
         );
         assert_eq!(update_interval(Some(60_000)), 60_000);
+    }
+
+    #[test]
+    fn offline_timeout_defaults_and_zero_disables() {
+        assert_eq!(offline_after(None), Some(OFFLINE_AFTER_DEFAULT));
+        assert_eq!(offline_after(Some(0)), None);
+        assert_eq!(offline_after(Some(900)), Some(Duration::from_secs(900)));
     }
 
     #[test]

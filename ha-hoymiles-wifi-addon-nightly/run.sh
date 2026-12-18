@@ -65,6 +65,9 @@ fi
 if bashio::config.has_value 'startup_power_limit'; then
     export STARTUP_POWER_LIMIT="$(bashio::config 'startup_power_limit')"
 fi
+if bashio::config.has_value 'offline_timeout'; then
+    export OFFLINE_TIMEOUT="$(bashio::config 'offline_timeout')"
+fi
 
 # if DEBUG_LOGGING is true, set the RUST_LOG=debug environment variable to enable debug logging
 if [[ "$DEBUG_LOGGING" == "true" ]]; then

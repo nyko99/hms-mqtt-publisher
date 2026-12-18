@@ -29,6 +29,7 @@ Optional settings:
 - `device_id`: Name of the inverter in topics and entity ids; set different ids to run one add-on per inverter.
 - `performance_mode`: Asks the DTU for its fast real-time data mode once at startup.
 - `startup_power_limit`: Power limit in percent (2 to 100) set once at startup.
+- `offline_timeout`: Seconds without a fresh reading (e.g. at night) after which power, current and PV voltage are published as 0 (default 300). `0` keeps the last values.
 
 - `update_interval: 60500`: The interval in milliseconds between updates.
 
